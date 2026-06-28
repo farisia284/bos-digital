@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0"/>
+<title>Aplikasi BOS Digital</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+body{background:#f0fdf4;font-family:'Segoe UI',system-ui,sans-serif;}
+#splash{display:flex;flex-direction:column;align-items:center;justify-content:center;
+  min-height:100vh;color:#166534;}
+#splash h2{margin-top:14px;font-size:18px;font-weight:700;}
+#splash p{font-size:13px;color:#6b7280;margin-top:6px;}
+#splash.hide{display:none;}
+.spin{width:52px;height:52px;border:5px solid #dcfce7;border-top-color:#166534;
+  border-radius:50%;animation:sp .8s linear infinite;}
+@keyframes sp{to{transform:rotate(360deg);}}
+</style>
+</head>
+<body>
+<div id="splash">
+  <div class="spin"></div>
+  <h2>📒 Memuat Aplikasi BOS...</h2>
+  <p>Mohon tunggu sebentar</p>
+</div>
+<div id="root"></div>
+
+<!-- React dari CDN -->
+<script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js" crossorigin></script>
+
+<script>
+/* ── Storage polyfill menggunakan localStorage ── */
+window.storage = {
+  get:    async k=>{ try{ const v=localStorage.getItem(k); return v!=null?{key:k,value:v}:null; }catch{return null;} },
+  set:    async (k,v)=>{ try{ localStorage.setItem(k,String(v)); return{key:k,value:v}; }catch{return null;} },
+  delete: async k=>{ try{ localStorage.removeItem(k); return{key:k,deleted:true}; }catch{return null;} },
+  list:   async prefix=>{ try{ const keys=Object.keys(localStorage).filter(k=>!prefix||k.startsWith(prefix)); return{keys}; }catch{return{keys:[]};} }
+};
+/* ── Stub Recharts (tidak digunakan tapi mencegah error jika ada sisa import) ── */
+window.Recharts={};
+</script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useRef } = React;
+
+
+
+/* ─── TERBILANG ─── */
+function terbilang(n){
+  if(!n||n===0)return"Nol Rupiah";n=Math.abs(Math.floor(n));
+  const s=["","Satu","Dua","Tiga","Empat","Lima","Enam","Tujuh","Delapan","Sembilan"];
+  function c(x){
+    if(x===0)return"";if(x<10)return s[x];if(x===10)return"Sepuluh";if(x===11)return"Sebelas";
+    if(x<20)return s[x-10]+" Belas";if(x<100)return s[Math.floor(x/10)]+" Puluh"+(x%10?" "+s[x%10]:"");
+    if(x<200)return"Seratus"+(x%100?" "+c(x%100):"");if(x<1000)return s[Math.floor(x/100)]+" Ratus"+(x%100?" "+c(x%100):"");
+    if(x<2000)return"Seribu"+(x%1000?" "+c(x%1000):"");if(x<1e6)return c(Math.floor(x/1000))+" Ribu"+(x%1000?" "+c(x%1000):"");
+    if(x<1e9)return c(Math.floor(x/1e6))+" Juta"+(x%1e6?" "+c(x%1e6):"");
+    return c(Math.floor(x/1e9))+" Miliar"+(x%1e9?" "+c(x%1e9):"");
+  }return c(n)+" Rupiah";
+}
+
+/* ─── HELPERS ─── */
+const rp=n=>"Rp "+(n||0).toLocaleString("id-ID");
+const num=n=>(n||0).toLocaleString("id-ID");
+const tgl=s=>s?new Date(s+"T00:00:00").toLocaleDateString("id-ID",{day:"2-digit",month:"long",year:"numeric"}):"";
+const tglS=s=>s?new Date(s+"T00:00:00").toLocaleDateString("id-ID",{day:"2-digit",month:"short",year:"numeric"}):"";
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const today=()=>new Date().toISOString().split("T")[0];
+const cleanNum=s=>parseFloat(String(s).replace(/\./g,"").replace(",","."))||0;
+const getMonth=s=>s?new Date(s+"T00:00:00").getMonth()+1:0;
+const MO=["","Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
+const TX=yr=>`bos-tx-${yr}`;
+const SA=yr=>`bos-sa-${yr}`;
+const CFG="bos-cfg-v3";
+
+/* ─── KOMPONEN ─── */
+const KOMP=[
+  {kode:"1",nama:"Honorarium Non-PNS",   full:"Honorarium NON PNS",                 color:"#7C3AED"},
+  {kode:"2",nama:"Alat Tulis Kantor",    full:"Belanja Alat Tulis Kantor",           color:"#2563EB"},
+  {kode:"3",nama:"Cetak & Penggandaan",  full:"Belanja Cetak dan Penggandaan",       color:"#0891B2"},
+  {kode:"4",nama:"Jaskom",               full:"Belanja Jasa Komunikasi (Jaskom)",    color:"#65A30D"},
+  {kode:"5",nama:"Pemeliharaan",         full:"Belanja Pemeliharaan",                color:"#D97706"},
+  {kode:"6",nama:"Perjalanan Dinas",     full:"Belanja Perjalanan Dinas",            color:"#EA580C"},
+  {kode:"7",nama:"Belanja Lainnya",      full:"Belanja Lainnya",                     color:"#DC2626"},
+  {kode:"8",nama:"Belanja Modal",        full:"Belanja Modal",                       color:"#BE185D"},
+];
+const fK=kode=>KOMP.find(k=>k.kode===kode);
+const PAJAK=[{kode:"pph21",label:"PPh 21",persen:5},{kode:"pph23",label:"PPh 23",persen:4},{kode:"ppn",label:"PPN",persen:12}];
+const fP=kode=>PAJAK.find(p=>p.kode===kode);
+
+/* ─── STORAGE ─── */
+async function ld(key){try{const r=await window.storage.get(key);return r?.value?JSON.parse(r.value):null;}catch{return null;}}
+async function sv(key,val){try{await window.storage.set(key,JSON.stringify(val));}catch{}}
+
+/* ─── DEFAULT ─── */
+const DEF_CFG={namaSekolah:"SDN Kalisari",npsn:"20208284",alamat:"Jl. Kalisari Raya No. 1",
+  kecamatan:"Pasar Rebo",kota:"Jakarta Timur",kepsek:"",nipKepsek:"",
+  bendahara:"Salman Alfarisi, S.Pd.",nipBendahara:"",tahun:String(new Date().getFullYear()),
+  pagu:100000000,guruList:[{id:"g1",nama:"Salman Alfarisi, S.Pd.",nip:""},{id:"g2",nama:"Siti Rahayu, S.Pd.",nip:""}]};
+
+const SAMPLE=yr=>[
+  {id:uid(),tanggal:`${yr}-01-10`,noBukti:`BOS/001/I/${yr}`,uraian:"Penerimaan Dana BOS Triwulan I",komponen:"0",jenis:"debet",jumlah:25000000,ket:"Transfer Dinas Pendidikan",guruId:"",pajak:null},
+  {id:uid(),tanggal:`${yr}-01-15`,noBukti:`BOS/002/I/${yr}`,uraian:"Pembelian Alat Tulis Kantor",komponen:"2",jenis:"kredit",jumlah:850000,ket:"Toko Sumber Rejeki",guruId:"g1",pajak:{kode:"pph23",persen:4,jumlah:34000}},
+  {id:uid(),tanggal:`${yr}-01-20`,noBukti:`BOS/003/I/${yr}`,uraian:"Cetak Dokumen Administrasi",komponen:"3",jenis:"kredit",jumlah:375000,ket:"Percetakan Maju Jaya",guruId:"g2",pajak:null},
+  {id:uid(),tanggal:`${yr}-02-05`,noBukti:`BOS/004/I/${yr}`,uraian:"Pembayaran Internet Sekolah",komponen:"5",jenis:"kredit",jumlah:350000,ket:"Telkomsel",guruId:"g1",pajak:null},
+  {id:uid(),tanggal:`${yr}-02-18`,noBukti:`BOS/005/I/${yr}`,uraian:"Honorarium Guru Non-PNS Februari",komponen:"1",jenis:"kredit",jumlah:1500000,ket:"",guruId:"g2",pajak:{kode:"pph21",persen:5,jumlah:75000}},
+  {id:uid(),tanggal:`${yr}-04-01`,noBukti:`BOS/006/II/${yr}`,uraian:"Penerimaan Dana BOS Triwulan II",komponen:"0",jenis:"debet",jumlah:25000000,ket:"Transfer Dinas Pendidikan",guruId:"",pajak:null},
+  {id:uid(),tanggal:`${yr}-04-12`,noBukti:`BOS/007/II/${yr}`,uraian:"Belanja Obat P3K Sekolah",komponen:"4",jenis:"kredit",jumlah:280000,ket:"Apotek Sehat",guruId:"g1",pajak:null},
+  {id:uid(),tanggal:`${yr}-04-20`,noBukti:`BOS/008/II/${yr}`,uraian:"Perbaikan Meja Kursi Kelas IV",komponen:"6",jenis:"kredit",jumlah:1200000,ket:"CV Karya Sejahtera",guruId:"g2",pajak:{kode:"pph23",persen:4,jumlah:48000}},
+];
+
+/* ══════════════════════════════════════════════════════════
+   PRINT PREVIEW MODAL — bekerja di dalam Claude (tanpa popup)
+══════════════════════════════════════════════════════════ */
+const PRINT_CSS=`
+  @media print {
+    body > * { display: none !important; }
+    #bos-print-layer { display: block !important; position: fixed; inset: 0; background:#fff; z-index:99999; padding:20px 28px; }
+    #bos-print-layer .no-print { display: none !important; }
+  }
+  #bos-print-layer {
+    display: none;
+    font-family: Arial, sans-serif;
+    font-size: 11px;
+    color: #111;
+  }
+  #bos-print-layer table { border-collapse: collapse; width: 100%; }
+  #bos-print-layer th, #bos-print-layer td { border: 1px solid #555; padding: 5px 7px; }
+  #bos-print-layer th { background: #d1fae5; font-weight: 700; text-align: center; }
+  #bos-print-layer .right { text-align: right; }
+  #bos-print-layer .center { text-align: center; }
+  #bos-print-layer .ttd { display: grid; gap: 30px; margin-top: 28px; text-align: center; }
+  #bos-print-layer .ttd2 { grid-template-columns: 1fr 1fr; }
+  #bos-print-layer .ttd3 { grid-template-columns: 1fr 1fr 1fr; }
+  #bos-print-layer .sp { height: 56px; }
+  #bos-print-layer .kop { text-align:center; border-bottom: 3px double #111; padding-bottom: 10px; margin-bottom: 14px; }
+  #bos-print-layer .italic { font-style: italic; }
+  #bos-print-layer .bold { font-weight: 700; }
+  #bos-print-layer .tax-row td { background: #fefce8; font-style: italic; }
+  #bos-print-layer h2 { font-size: 14px; text-transform: uppercase; margin: 0; }
+  #bos-print-layer h3 { font-size: 12px; margin: 3px 0 0; }
+  @page { margin: 1cm; size: A4; }
+`;
+
+function PrintLayer({html}){
+  return(
+    <div id="bos-print-layer" dangerouslySetInnerHTML={{__html:html||""}}/>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════
+   MAIN APP
+══════════════════════════════════════════════════════════ */
+function BOSApp(){
+  const [yr,      setYr]      = useState(String(new Date().getFullYear()));
+  const [txList,  setTxList]  = useState([]);
+  const [saldoAw, setSaldoAw] = useState(0);
+  const [cfg,     setCfg]     = useState(DEF_CFG);
+  const [cfgD,    setCfgD]    = useState(null);
+  const [form,    setForm]    = useState(initForm());
+  const [editId,  setEditId]  = useState(null);
+  const [tab,     setTab]     = useState("dashboard");
+  const [fK2,     setFK2]     = useState("all");
+  const [fJ,      setFJ]      = useState("all");
+  const [fMo,     setFMo]     = useState("all");
+  const [pMo,     setPMo]     = useState(String(new Date().getMonth()+1));
+  const [toast,   setToast]   = useState("");
+  const [loading, setLoading] = useState(true);
+  const [delId,   setDelId]   = useState(null);
+  const [yrInp,   setYrInp]   = useState("");
+  const [gNama,   setGNama]   = useState("");
+  const [gNip,    setGNip]    = useState("");
+  const [saInp,   setSaInp]   = useState("0");
+  /* print state */
+  const [printHtml, setPrintHtml] = useState("");
+  const [showPrint, setShowPrint] = useState(false);
+  const printRef = useRef(null);
+
+  function initForm(){return{tanggal:today(),noBukti:"",uraian:"",komponen:"2",jenis:"kredit",jumlah:"",ket:"",guruId:"",pajakOn:false,pajakKode:"pph23"};}
+
+  /* load */
+  useEffect(()=>{(async()=>{
+    setLoading(true);
+    const c=await ld(CFG);const fcfg=c?{...DEF_CFG,...c}:DEF_CFG;setCfg(fcfg);
+    const y=fcfg.tahun||yr;setYr(y);
+    const tx=await ld(TX(y));const sa=await ld(SA(y));
+    setTxList(tx||SAMPLE(y));setSaldoAw(sa||0);setSaInp(String(sa||0));
+    setLoading(false);
+  })();},[]);
+
+  const switchYr=async y=>{
+    setLoading(true);
+    const tx=await ld(TX(y));const sa=await ld(SA(y));
+    setTxList(tx||[]);setSaldoAw(sa||0);setSaInp(String(sa||0));
+    setYr(y);setForm(initForm());setEditId(null);setLoading(false);
+    showT(`📅 Beralih ke Tahun ${y}`);
+  };
+
+  const carryOver=async()=>{
+    const py=String(parseInt(yr)-1);
+    const pt=await ld(TX(py));const ps=await ld(SA(py));
+    if(!pt&&!ps){showT("⚠️ Tidak ada data tahun sebelumnya");return;}
+    let s=ps||0;(pt||[]).forEach(t=>{s+=t.jenis==="debet"?t.jumlah:-t.jumlah;});
+    await sv(SA(yr),s);setSaldoAw(s);setSaInp(String(s));
+    showT(`✅ Saldo awal ${yr} = ${rp(s)} (dari Des ${py})`);
+  };
+
+  const showT=msg=>{setToast(msg);setTimeout(()=>setToast(""),3000);};
+
+  useEffect(()=>{
+    if(!editId){
+      const d=form.tanggal?new Date(form.tanggal+"T00:00:00"):new Date();
+      const mo=String(d.getMonth()+1).padStart(2,"0");
+      const no=String(txList.length+1).padStart(3,"0");
+      setForm(f=>({...f,noBukti:`BOS/${no}/${mo}/${yr}`}));
+    }
+  },[form.tanggal,editId,txList.length,yr]);
+
+  /* inject print CSS once */
+  useEffect(()=>{
+    const st=document.createElement("style");st.id="bos-print-css";st.textContent=PRINT_CSS;
+    if(!document.getElementById("bos-print-css"))document.head.appendChild(st);
+    return()=>{const el=document.getElementById("bos-print-css");if(el)el.remove();};
+  },[]);
+
+  /* ── computed ── */
+  const sorted=useMemo(()=>[...txList].sort((a,b)=>a.tanggal.localeCompare(b.tanggal)||a.id.localeCompare(b.id)),[txList]);
+
+  const bkuRows=useMemo(()=>{
+    let s=saldoAw;const rows=[];
+    sorted.forEach((t,i)=>{
+      s+=t.jenis==="debet"?t.jumlah:-t.jumlah;
+      rows.push({...t,rowType:"main",no:i+1,saldo:s});
+      if(t.pajak&&t.jenis==="kredit"){
+        const pj=t.pajak;s+=pj.jumlah;
+        rows.push({id:t.id+"_tp",tanggal:t.tanggal,noBukti:"",rowType:"tax-t",uraian:`Terima Pajak ${fP(pj.kode)?.label||""} (${t.noBukti})`,jenis:"debet",jumlah:pj.jumlah,saldo:s,parentId:t.id});
+        s-=pj.jumlah;
+        rows.push({id:t.id+"_ts",tanggal:t.tanggal,noBukti:"",rowType:"tax-s",uraian:`Setor Pajak ${fP(pj.kode)?.label||""} (${t.noBukti})`,jenis:"kredit",jumlah:pj.jumlah,saldo:s,parentId:t.id});
+      }
+    });
+    return rows;
+  },[sorted,saldoAw]);
+
+  const totalM=useMemo(()=>txList.filter(t=>t.jenis==="debet").reduce((s,t)=>s+t.jumlah,0),[txList]);
+  const totalK=useMemo(()=>txList.filter(t=>t.jenis==="kredit").reduce((s,t)=>s+t.jumlah,0),[txList]);
+  const saldoAk=saldoAw+totalM-totalK;
+
+  const belanjaByMonth=useMemo(()=>{
+    const m={};txList.filter(t=>t.jenis==="kredit").forEach(t=>{const mo=getMonth(t.tanggal);if(!m[mo])m[mo]=[];m[mo].push(t);});return m;
+  },[txList]);
+  const availMo=useMemo(()=>Object.keys(belanjaByMonth).map(Number).sort((a,b)=>a-b),[belanjaByMonth]);
+
+  const fGuru=id=>cfg.guruList?.find(g=>g.id===id);
+  const pjInfo=form.pajakOn&&form.pajakKode?PAJAK.find(p=>p.kode===form.pajakKode):null;
+  const pjAmt=pjInfo?Math.round(cleanNum(form.jumlah)*pjInfo.persen/100):0;
+
+  /* ── handlers ── */
+  const doSubmit=async()=>{
+    if(!form.tanggal||!form.uraian.trim()||!form.jumlah){showT("⚠️ Tanggal, uraian, jumlah wajib!");return;}
+    const jml=cleanNum(form.jumlah);if(jml<=0){showT("⚠️ Jumlah harus > 0");return;}
+    const pajak=form.jenis==="kredit"&&form.pajakOn&&form.pajakKode?{kode:form.pajakKode,persen:pjInfo?.persen||0,jumlah:pjAmt}:null;
+    const entry={tanggal:form.tanggal,noBukti:form.noBukti,uraian:form.uraian,komponen:form.komponen,jenis:form.jenis,jumlah:jml,ket:form.ket,guruId:form.guruId,pajak};
+    let nl;
+    if(editId){nl=txList.map(t=>t.id===editId?{...entry,id:editId}:t);setEditId(null);showT("✅ Transaksi diperbarui");}
+    else{nl=[...txList,{...entry,id:uid()}];showT("✅ Transaksi disimpan");}
+    setTxList(nl);await sv(TX(yr),nl);setForm(initForm());
+  };
+
+  const doEdit=t=>{
+    setForm({tanggal:t.tanggal,noBukti:t.noBukti,uraian:t.uraian,komponen:t.komponen,jenis:t.jenis,jumlah:String(t.jumlah),ket:t.ket||"",guruId:t.guruId||"",pajakOn:!!t.pajak,pajakKode:t.pajak?.kode||"pph23"});
+    setEditId(t.id);setTab("input");window.scrollTo(0,0);
+  };
+
+  const doDel=async id=>{const nl=txList.filter(t=>t.id!==id);setTxList(nl);await sv(TX(yr),nl);setDelId(null);showT("🗑️ Dihapus");};
+  const doCfgSave=async()=>{setCfg(cfgD);await sv(CFG,cfgD);setCfgD(null);showT("✅ Pengaturan disimpan");};
+  const doSaSave=async()=>{const v=cleanNum(saInp);setSaldoAw(v);await sv(SA(yr),v);showT("✅ Saldo awal disimpan");};
+
+  /* ── PRINT SYSTEM ── */
+  function buildKop(judul,sub){
+    return`<div class="kop"><h2>${judul}</h2>${sub?`<h3>${sub}</h3>`:""}<div style="font-size:12px;margin-top:6px"><strong>${cfg.namaSekolah}</strong></div><div style="font-size:11px">NPSN: ${cfg.npsn} | ${cfg.alamat}, ${cfg.kecamatan}, ${cfg.kota}</div><div style="font-size:11px">Tahun Anggaran ${yr}</div></div>`;
+  }
+
+  function buildTTD(withGuru,guruNama,guruNip){
+    const cols=withGuru?"ttd3":"ttd2";
+    const todayStr=tgl(today());
+    let html=`<div class="ttd ${cols}">
+      <div><div>Mengetahui,</div><div class="bold">Kepala Sekolah</div><div class="sp"></div>
+        <div class="bold">${cfg.kepsek||"(___________________)"}</div>
+        ${cfg.nipKepsek?`<div>NIP. ${cfg.nipKepsek}</div>`:""}
+      </div>
+      <div><div>${cfg.kota||"Jakarta"}, ${todayStr}</div><div class="bold">Bendahara BOS</div><div class="sp"></div>
+        <div class="bold">${cfg.bendahara||"(___________________)"}</div>
+        ${cfg.nipBendahara?`<div>NIP. ${cfg.nipBendahara}</div>`:""}
+      </div>`;
+    if(withGuru)html+=`<div><div>&nbsp;</div><div class="bold">Pelaksana Belanja</div><div class="sp"></div>
+        <div class="bold">${guruNama||"(___________________)"}</div>
+        ${guruNip?`<div>NIP. ${guruNip}</div>`:""}
+      </div>`;
+    html+="</div>";return html;
+  }
+
+  function doPrint(htmlContent,title){
+    /* inject into layer */
+    const layer=document.getElementById("bos-print-layer");
+    if(layer){
+      layer.style.display="block";
+      layer.innerHTML=htmlContent+`<div class="no-print" style="text-align:center;margin-top:16px;display:flex;gap:10px;justify-content:center">
+        <button onclick="window.print()" style="background:#166534;color:#fff;border:none;border-radius:8px;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer">🖨️ Cetak Sekarang</button>
+        <button onclick="document.getElementById('bos-print-layer').style.display='none';document.getElementById('bos-print-layer').innerHTML='';" style="background:#f3f4f6;color:#374151;border:none;border-radius:8px;padding:10px 20px;font-size:14px;font-weight:700;cursor:pointer">✕ Tutup</button>
+      </div>`;
+    }
+  }
+
+  function printBKU(){
+    let rows="";
+    rows+=`<tr style="background:#f0fdf4"><td colspan="7" class="italic">Saldo Awal Tahun ${yr} (sisa ${parseInt(yr)-1})</td><td class="right bold">${num(saldoAw)}</td></tr>`;
+    bkuRows.forEach((r,i)=>{
+      const isTax=r.rowType!=="main";
+      rows+=`<tr style="background:${isTax?"#fefce8":i%2===0?"#fff":"#f9f9f9"}">
+        <td class="center" style="font-size:${isTax?9:11}px">${!isTax?r.no:""}</td>
+        <td style="font-size:${isTax?9:11}px;white-space:nowrap">${tglS(r.tanggal)}</td>
+        <td style="font-size:9px">${r.noBukti||""}</td>
+        <td style="font-style:${isTax?"italic":"normal"};font-size:${isTax?9:11}px">${r.uraian}</td>
+        <td class="center" style="font-size:9px">${!isTax&&r.komponen!=="0"?r.komponen:""}</td>
+        <td class="right">${r.jenis==="debet"?num(r.jumlah):""}</td>
+        <td class="right">${r.jenis==="kredit"?num(r.jumlah):""}</td>
+        <td class="right bold">${num(r.saldo)}</td>
+      </tr>`;
+    });
+    rows+=`<tr style="background:#d1fae5;font-weight:800"><td colspan="5" class="center">JUMLAH</td><td class="right">${num(totalM)}</td><td class="right">${num(totalK)}</td><td class="right">${num(saldoAk)}</td></tr>`;
+    const html=buildKop("BUKU KAS UMUM (BKU)",`DANA BOS — TAHUN ${yr}`)+
+      `<table><thead><tr><th>No</th><th>Tanggal</th><th>No. Bukti</th><th>Uraian</th><th>Komp</th><th>Debet (Rp)</th><th>Kredit (Rp)</th><th>Saldo (Rp)</th></tr></thead><tbody>${rows}</tbody></table>
+      <div style="margin-top:9px;font-size:11px">Saldo akhir: <strong>${rp(saldoAk)}</strong> &mdash; <em>${terbilang(saldoAk)}</em></div>`+
+      buildTTD(false);
+    doPrint(html,`BKU ${cfg.namaSekolah} ${yr}`);
+  }
+
+  function printA2(t){
+    const guru=fGuru(t.guruId);const k=fK(t.komponen);const pj=t.pajak?fP(t.pajak.kode):null;
+    let taxRows="";
+    if(t.pajak){
+      taxRows+=`<tr class="tax-row"><td class="center">*</td><td>Pemotongan Pajak ${pj?.label} ${t.pajak.persen}%</td><td class="right" style="color:#b45309">(${num(t.pajak.jumlah)})</td></tr>`;
+      taxRows+=`<tr class="tax-row"><td class="center">*</td><td>Net Diterima Pelaksana</td><td class="right bold" style="color:#166534">${num(t.jumlah-t.pajak.jumlah)}</td></tr>`;
+    }
+    const html=buildKop("FORMULIR A2 — BUKTI KAS KELUAR","DANA BANTUAN OPERASIONAL SEKOLAH")+
+      `<table style="margin-bottom:12px"><tbody>
+        <tr><td class="bold" style="width:160px;background:#f9fafb">Nomor Bukti</td><td>${t.noBukti}</td></tr>
+        <tr><td class="bold" style="background:#f9fafb">Tanggal</td><td>${tgl(t.tanggal)}</td></tr>
+        <tr><td class="bold" style="background:#f9fafb">Komponen BOS</td><td>${k?`${k.kode}. ${k.full}`:"-"}</td></tr>
+        <tr><td class="bold" style="background:#f9fafb">Uraian Belanja</td><td>${t.uraian}</td></tr>
+        <tr><td class="bold" style="background:#f9fafb">Keterangan</td><td>${t.ket||"-"}</td></tr>
+        <tr><td class="bold" style="background:#f9fafb">Pelaksana Belanja</td><td>${guru?`${guru.nama}${guru.nip?` &mdash; NIP: ${guru.nip}`:""}`:"-"}</td></tr>
+      </tbody></table>
+      <table><thead><tr><th style="width:40px">No</th><th>Uraian</th><th style="width:150px">Jumlah (Rp)</th></tr></thead>
+      <tbody>
+        <tr><td class="center">1</td><td>${t.uraian}</td><td class="right bold">${num(t.jumlah)}</td></tr>
+        ${taxRows}
+        <tr style="background:#d1fae5;font-weight:800"><td colspan="2" class="center">TOTAL BELANJA</td><td class="right">${num(t.jumlah)}</td></tr>
+      </tbody></table>
+      <div style="margin-top:9px;font-size:11px;font-style:italic">Terbilang: <strong>${terbilang(t.jumlah)}</strong></div>`+
+      buildTTD(!!guru,guru?.nama,guru?.nip);
+    doPrint(html,`A2 ${t.noBukti}`);
+  }
+
+  function printSP(t){
+    const guru=fGuru(t.guruId);const k=fK(t.komponen);const pj=t.pajak?fP(t.pajak.kode):null;
+    let extraRows="";
+    if(t.pajak){
+      extraRows+=`<tr><td class="bold" style="background:#f9fafb;width:160px">Pajak</td><td>${pj?.label} ${t.pajak.persen}% = ${rp(t.pajak.jumlah)}</td></tr>`;
+      extraRows+=`<tr><td class="bold" style="background:#f9fafb">Net ke Pelaksana</td><td>${rp(t.jumlah-t.pajak.jumlah)}</td></tr>`;
+    }
+    const html=`<div class="kop"><h2>SURAT PERTANGGUNGJAWABAN BELANJA</h2><h3>DANA BANTUAN OPERASIONAL SEKOLAH (BOS)</h3>
+      <div style="font-size:12px;margin-top:5px"><strong>${cfg.namaSekolah}</strong> | NPSN: ${cfg.npsn}</div>
+      <div style="font-size:11px">${cfg.alamat}, ${cfg.kecamatan}, ${cfg.kota}</div></div>
+      <div style="font-size:12px;margin-bottom:8px"><strong>Nomor:</strong> SP-${t.noBukti.replace("BOS/","")}</div>
+      <div style="font-size:12px;line-height:1.8;margin-bottom:12px">
+        <p style="margin:0 0 8px">Yang bertanda tangan di bawah ini:</p>
+        <table style="margin-bottom:10px"><tbody>
+          <tr><td style="width:130px;font-weight:600">Nama</td><td>: ${cfg.bendahara||""}</td></tr>
+          <tr><td style="font-weight:600">NIP</td><td>: ${cfg.nipBendahara||"-"}</td></tr>
+          <tr><td style="font-weight:600">Jabatan</td><td>: Bendahara BOS</td></tr>
+          <tr><td style="font-weight:600">Sekolah</td><td>: ${cfg.namaSekolah}</td></tr>
+        </tbody></table>
+        <p style="margin:0 0 8px">Menyatakan telah melakukan belanja dengan rincian:</p>
+        <table style="margin-bottom:10px"><tbody>
+          <tr><td class="bold" style="background:#f9fafb;width:160px">Tanggal</td><td>${tgl(t.tanggal)}</td></tr>
+          <tr><td class="bold" style="background:#f9fafb">No. Bukti</td><td>${t.noBukti}</td></tr>
+          <tr><td class="bold" style="background:#f9fafb">Komponen BOS</td><td>${k?`${k.kode}. ${k.full}`:"-"}</td></tr>
+          <tr><td class="bold" style="background:#f9fafb">Uraian Belanja</td><td>${t.uraian}</td></tr>
+          <tr><td class="bold" style="background:#f9fafb">Keterangan</td><td>${t.ket||"-"}</td></tr>
+          <tr><td class="bold" style="background:#f9fafb">Pelaksana</td><td>${guru?`${guru.nama}${guru.nip?` &mdash; NIP: ${guru.nip}`:""}`:"-"}</td></tr>
+          <tr><td class="bold" style="background:#f9fafb">Jumlah Belanja</td><td><strong>${rp(t.jumlah)}</strong> &mdash; (${terbilang(t.jumlah)})</td></tr>
+          ${extraRows}
+        </tbody></table>
+        <p style="margin:0 0 5px">Bukti pengeluaran yang sah disimpan oleh Bendahara BOS dan dapat diperiksa sewaktu-waktu.</p>
+        <p style="margin:0">Demikian surat pertanggungjawaban ini dibuat dengan sebenarnya.</p>
+      </div>`+buildTTD(!!guru,guru?.nama,guru?.nip);
+    doPrint(html,`SP ${t.noBukti}`);
+  }
+
+  /* ── STYLE TOKENS ── */
+  const G={p:"#166534",gold:"#CA8A04",pale:"#f0fdf4"};
+  const S={
+    app:{fontFamily:"'Segoe UI',system-ui,sans-serif",background:"#f0fdf4",minHeight:"100vh",color:"#1a2e1a"},
+    hdr:{background:"linear-gradient(135deg,#166534,#14532d)",color:"#fff",padding:"11px 16px",display:"flex",alignItems:"center",gap:10,position:"sticky",top:0,zIndex:100,boxShadow:"0 2px 8px rgba(0,0,0,.3)"},
+    logo:{width:34,height:34,background:"#CA8A04",borderRadius:8,display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,flexShrink:0},
+    nav:{background:"#fff",borderBottom:"2px solid #dcfce7",display:"flex",overflowX:"auto",position:"sticky",top:57,zIndex:99,boxShadow:"0 1px 4px rgba(0,0,0,.08)"},
+    nb:a=>({padding:"10px 12px",border:"none",background:"none",cursor:"pointer",fontWeight:a?700:500,color:a?G.p:"#6b7280",borderBottom:`3px solid ${a?G.p:"transparent"}`,whiteSpace:"nowrap",fontSize:12,display:"flex",alignItems:"center",gap:4}),
+    main:{padding:"12px",maxWidth:980,margin:"0 auto"},
+    card:{background:"#fff",borderRadius:12,padding:14,boxShadow:"0 1px 4px rgba(0,0,0,.08)",marginBottom:11},
+    ct:{fontWeight:700,fontSize:14,color:G.p,marginBottom:9,display:"flex",alignItems:"center",gap:6},
+    sc:c=>({background:c,borderRadius:11,padding:"12px 15px",color:"#fff"}),
+    lbl:{fontSize:12,fontWeight:600,color:"#374151",marginBottom:3,display:"block"},
+    inp:{width:"100%",border:"1.5px solid #d1fae5",borderRadius:8,padding:"8px 10px",fontSize:14,background:"#fff",outline:"none",boxSizing:"border-box"},
+    sel:{width:"100%",border:"1.5px solid #d1fae5",borderRadius:8,padding:"8px 10px",fontSize:14,background:"#fff",outline:"none",boxSizing:"border-box"},
+    btn:(v="p")=>({padding:"9px 15px",borderRadius:8,border:"none",cursor:"pointer",fontWeight:600,fontSize:13,
+      ...(v==="p"?{background:G.p,color:"#fff"}:v==="gold"?{background:G.gold,color:"#fff"}:v==="red"?{background:"#dc2626",color:"#fff"}:v==="blue"?{background:"#0369a1",color:"#fff"}:v==="teal"?{background:"#0f766e",color:"#fff"}:{background:"#f3f4f6",color:"#374151"})}),
+    g2:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:9},
+    tbx:{background:"#fefce8",border:"1px solid #CA8A04",borderRadius:8,padding:"7px 11px",fontSize:12,color:"#713f12",fontStyle:"italic",marginTop:4},
+    bdg:kode=>{const k=fK(kode);return{background:k?k.color+"22":"#f3f4f6",color:k?k.color:"#6b7280",padding:"2px 7px",borderRadius:20,fontSize:10,fontWeight:600,whiteSpace:"nowrap"};},
+    toast:{position:"fixed",bottom:16,right:16,background:"#1f2937",color:"#fff",padding:"10px 16px",borderRadius:9,zIndex:9999,fontSize:13,fontWeight:500,boxShadow:"0 4px 14px rgba(0,0,0,.3)"},
+  };
+
+  /* ═══ VIEWS ═══ */
+  const Dashboard=()=>{
+    const recent=[...txList].sort((a,b)=>b.tanggal.localeCompare(a.tanggal)).slice(0,6);
+    const pct=cfg.pagu>0?Math.min(100,(totalK/cfg.pagu)*100).toFixed(1):0;
+    const ks=KOMP.map(k=>({...k,v:txList.filter(t=>t.komponen===k.kode&&t.jenis==="kredit").reduce((s,t)=>s+t.jumlah,0)})).filter(k=>k.v>0);
+    return(
+      <div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:8,marginBottom:11}}>
+          {[[`💰 Masuk ${yr}`,rp(totalM),"#166534"],[`💸 Keluar ${yr}`,rp(totalK),"#dc2626"],["🏦 Saldo Akhir",rp(saldoAk),saldoAk>=0?"#0369a1":"#9a3412"],["📋 Transaksi",txList.length+" entri","#CA8A04"]].map(([l,v,c])=>(
+            <div key={l} style={S.sc(c)}><div style={{fontSize:10,opacity:.8,marginBottom:2}}>{l}</div><div style={{fontSize:15,fontWeight:800}}>{v}</div></div>
+          ))}
+        </div>
+        {cfg.pagu>0&&<div style={S.card}>
+          <div style={S.ct}>📊 Realisasi BOS {yr}</div>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginBottom:4}}>
+            <span>Pagu: <strong>{rp(cfg.pagu)}</strong></span><span style={{color:"#dc2626",fontWeight:700}}>{pct}% terpakai</span>
+          </div>
+          <div style={{background:"#f1f5f9",borderRadius:99,height:10}}>
+            <div style={{width:`${pct}%`,background:pct>90?"#dc2626":pct>70?"#f59e0b":"#16a34a",borderRadius:99,height:10,transition:"width .5s"}}/>
+          </div>
+          <div style={{fontSize:11,color:"#6b7280",marginTop:4}}>Sisa: <strong>{rp(cfg.pagu-totalK)}</strong> | Saldo awal: <strong>{rp(saldoAw)}</strong></div>
+        </div>}
+        {ks.length>0&&<div style={S.card}>
+          <div style={S.ct}>📊 Belanja per Komponen</div>
+          <div style={{display:"flex",flexDirection:"column",gap:6}}>
+            {(()=>{const tot=ks.reduce((s,k)=>s+k.v,0);return ks.map(k=>{const pct=tot>0?Math.round(k.v/tot*100):0;return(
+              <div key={k.kode}>
+                <div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginBottom:3}}>
+                  <span style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:10,height:10,borderRadius:2,background:k.color,display:"inline-block",flexShrink:0}}/>{k.nama}</span>
+                  <span style={{fontWeight:700,color:k.color}}>{rp(k.v)} ({pct}%)</span>
+                </div>
+                <div style={{background:"#f1f5f9",borderRadius:99,height:8}}>
+                  <div style={{width:pct+"%",background:k.color,borderRadius:99,height:8,transition:"width .4s"}}/>
+                </div>
+              </div>
+            );});})()}
+          </div>
+        </div>}
+        <div style={S.card}>
+          <div style={S.ct}>🕐 Transaksi Terbaru</div>
+          {recent.length===0?<div style={{textAlign:"center",color:"#9ca3af",padding:20,fontSize:13}}>Belum ada data. <span style={{color:G.p,cursor:"pointer"}} onClick={()=>setTab("input")}>+ Input sekarang</span></div>
+          :recent.map(t=><div key={t.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 0",borderBottom:"1px solid #f0fdf4"}}>
+            <div style={{flex:1,minWidth:0}}><div style={{fontSize:13,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{t.uraian}</div><div style={{fontSize:10,color:"#9ca3af",marginTop:1}}>{tglS(t.tanggal)} · {t.noBukti}</div></div>
+            <div style={{fontWeight:700,color:t.jenis==="debet"?"#16a34a":"#dc2626",fontSize:13,marginLeft:10}}>{t.jenis==="debet"?"+":"-"}{rp(t.jumlah)}</div>
+          </div>)}
+        </div>
+      </div>
+    );
+  };
+
+  const InputForm=()=>{
+    const jml=cleanNum(form.jumlah);
+    return(
+      <div style={S.card}>
+        <div style={S.ct}>{editId?"✏️ Edit Transaksi":"➕ Input Transaksi"}</div>
+        <div style={{...S.g2,marginBottom:11}}>
+          {[["debet","💰 Penerimaan","#16a34a"],["kredit","💸 Pengeluaran","#dc2626"]].map(([v,l,c])=>(
+            <button key={v} onClick={()=>setForm(f=>({...f,jenis:v,komponen:v==="debet"?"0":"2",pajakOn:false}))}
+              style={{padding:10,border:`2px solid ${form.jenis===v?c:"#e5e7eb"}`,borderRadius:10,background:form.jenis===v?c+"11":"#fff",color:form.jenis===v?c:"#6b7280",fontWeight:700,cursor:"pointer",fontSize:13}}>{l}</button>
+          ))}
+        </div>
+        <div style={S.g2}>
+          <div><label style={S.lbl}>📅 Tanggal *</label><input type="date" value={form.tanggal} onChange={e=>setForm(f=>({...f,tanggal:e.target.value}))} style={S.inp}/></div>
+          <div><label style={S.lbl}>🔢 No. Bukti</label><input value={form.noBukti} onChange={e=>setForm(f=>({...f,noBukti:e.target.value}))} style={S.inp}/></div>
+        </div>
+        <div style={{marginTop:8}}><label style={S.lbl}>📝 Uraian *</label><input value={form.uraian} onChange={e=>setForm(f=>({...f,uraian:e.target.value}))} style={S.inp} placeholder="Contoh: Pembelian ATK Januari"/></div>
+        {form.jenis==="kredit"&&<>
+          <div style={{marginTop:8}}><label style={S.lbl}>🏷️ Komponen BOS</label>
+            <select value={form.komponen} onChange={e=>setForm(f=>({...f,komponen:e.target.value}))} style={S.sel}>
+              {KOMP.map(k=><option key={k.kode} value={k.kode}>{k.kode}. {k.full}</option>)}
+            </select></div>
+          <div style={{marginTop:8}}><label style={S.lbl}>👤 Pelaksana Belanja</label>
+            <select value={form.guruId} onChange={e=>setForm(f=>({...f,guruId:e.target.value}))} style={S.sel}>
+              <option value="">— Pilih Guru/Pelaksana —</option>
+              {(cfg.guruList||[]).map(g=><option key={g.id} value={g.id}>{g.nama}{g.nip?` (${g.nip})`:""}</option>)}
+            </select></div>
+        </>}
+        <div style={{marginTop:8}}><label style={S.lbl}>💵 Jumlah (Rp) *</label>
+          <input value={form.jumlah?parseInt(form.jumlah).toLocaleString("id-ID"):""} onChange={e=>setForm(f=>({...f,jumlah:e.target.value.replace(/\./g,"")}))}
+            style={{...S.inp,fontSize:18,fontWeight:700,color:form.jenis==="debet"?"#16a34a":"#dc2626"}} placeholder="0" inputMode="numeric"/>
+          {jml>0&&<div style={S.tbx}>✍️ {terbilang(jml)}</div>}
+        </div>
+        {form.jenis==="kredit"&&<div style={{marginTop:10,padding:11,background:"#fefce8",borderRadius:10,border:"1px solid #fde68a"}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:7}}>
+            <input type="checkbox" id="pjcb" checked={form.pajakOn} onChange={e=>setForm(f=>({...f,pajakOn:e.target.checked}))} style={{width:15,height:15,cursor:"pointer"}}/>
+            <label htmlFor="pjcb" style={{fontWeight:700,fontSize:13,color:G.gold,cursor:"pointer"}}>🧾 Ada Pajak?</label>
+          </div>
+          {form.pajakOn&&<div style={S.g2}>
+            <div><label style={S.lbl}>Jenis Pajak</label>
+              <select value={form.pajakKode} onChange={e=>setForm(f=>({...f,pajakKode:e.target.value}))} style={S.sel}>
+                {PAJAK.map(p=><option key={p.kode} value={p.kode}>{p.label} ({p.persen}%)</option>)}
+              </select></div>
+            <div><label style={S.lbl}>Jumlah Pajak</label>
+              <div style={{...S.inp,background:"#f9fafb",color:"#dc2626",fontWeight:700,display:"flex",alignItems:"center",height:38}}>{rp(pjAmt)}</div>
+              <div style={{fontSize:11,color:"#6b7280",marginTop:2}}>Net: {rp(cleanNum(form.jumlah)-pjAmt)}</div>
+            </div>
+          </div>}
+        </div>}
+        <div style={{marginTop:8}}><label style={S.lbl}>📌 Keterangan</label><input value={form.ket} onChange={e=>setForm(f=>({...f,ket:e.target.value}))} style={S.inp} placeholder="Nama toko, bank, dsb."/></div>
+        <div style={{display:"flex",gap:8,marginTop:13}}>
+          <button onClick={doSubmit} style={{...S.btn("p"),flex:1}}>{editId?"💾 Perbarui":"💾 Simpan"}</button>
+          {editId&&<button onClick={()=>{setEditId(null);setForm(initForm());}} style={S.btn()}>Batal</button>}
+        </div>
+      </div>
+    );
+  };
+
+  const BKUView=()=>{
+    const parentIds=new Set(bkuRows.filter(r=>r.rowType==="main"&&(fK2==="all"||r.komponen===fK2)&&(fJ==="all"||r.jenis===fJ)&&(fMo==="all"||getMonth(r.tanggal)===parseInt(fMo))).map(r=>r.id));
+    const vis=bkuRows.filter(r=>r.rowType==="main"?parentIds.has(r.id):parentIds.has(r.parentId));
+    return(
+      <div>
+        <div style={{...S.card,display:"flex",gap:7,flexWrap:"wrap",padding:10,alignItems:"center"}}>
+          <span style={{fontSize:12,fontWeight:600}}>Filter:</span>
+          <select value={fMo} onChange={e=>setFMo(e.target.value)} style={{...S.sel,width:"auto",fontSize:12}}>
+            <option value="all">Semua Bulan</option>
+            {MO.slice(1).map((m,i)=><option key={i+1} value={String(i+1)}>{m}</option>)}
+          </select>
+          <select value={fJ} onChange={e=>setFJ(e.target.value)} style={{...S.sel,width:"auto",fontSize:12}}>
+            <option value="all">Semua Jenis</option><option value="debet">💰 Penerimaan</option><option value="kredit">💸 Pengeluaran</option>
+          </select>
+          <select value={fK2} onChange={e=>setFK2(e.target.value)} style={{...S.sel,width:"auto",fontSize:12}}>
+            <option value="all">Semua Komponen</option>
+            {KOMP.map(k=><option key={k.kode} value={k.kode}>{k.kode}. {k.nama}</option>)}
+          </select>
+          <button onClick={()=>{setFJ("all");setFK2("all");setFMo("all");}} style={{...S.btn(),padding:"6px 10px",fontSize:11}}>Reset</button>
+        </div>
+        <div style={{...S.card,overflowX:"auto",padding:0}}>
+          <div style={{padding:"10px 14px",borderBottom:"1px solid #dcfce7",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <span style={{fontWeight:700,color:G.p,fontSize:13}}>📒 BKU {yr} | Saldo Awal: {rp(saldoAw)}</span>
+            <span style={{fontSize:11,color:"#6b7280"}}>{txList.length} tx</span>
+          </div>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+            <thead><tr style={{background:"#f0fdf4"}}>
+              {["No","Tanggal","No. Bukti","Uraian","Komp","Guru","Debet","Kredit","Saldo",""].map(h=>(
+                <th key={h} style={{padding:"7px 9px",textAlign:"left",fontWeight:700,color:G.p,fontSize:11,borderBottom:"2px solid #dcfce7",whiteSpace:"nowrap"}}>{h}</th>
+              ))}
+            </tr></thead>
+            <tbody>
+              {vis.length===0?<tr><td colSpan={10} style={{textAlign:"center",padding:28,color:"#9ca3af"}}>Tidak ada data</td></tr>
+              :vis.map((r,i)=>{
+                const isTax=r.rowType!=="main";const guru=!isTax&&r.guruId?fGuru(r.guruId):null;
+                return(
+                  <tr key={r.id} style={{background:isTax?"#fefce8":i%2===0?"#fff":"#f9fafb"}}>
+                    <td style={{padding:"5px 9px",color:"#6b7280",fontSize:isTax?9:12}}>{!isTax?r.no:""}</td>
+                    <td style={{padding:"5px 9px",whiteSpace:"nowrap",fontSize:isTax?9:12}}>{tglS(r.tanggal)}</td>
+                    <td style={{padding:"5px 9px",color:"#6b7280",fontSize:9}}>{r.noBukti}</td>
+                    <td style={{padding:"5px 9px",minWidth:150}}>
+                      <div style={{fontWeight:isTax?400:500,fontStyle:isTax?"italic":"normal",fontSize:isTax?9:12,color:isTax?"#92400e":"inherit"}}>{r.uraian}</div>
+                      {!isTax&&r.ket&&<div style={{fontSize:9,color:"#9ca3af"}}>{r.ket}</div>}
+                      {!isTax&&r.pajak&&<div style={{fontSize:9,color:"#b45309"}}>🧾 {fP(r.pajak.kode)?.label} {r.pajak.persen}%={rp(r.pajak.jumlah)}</div>}
+                    </td>
+                    <td style={{padding:"5px 9px"}}>
+                      {!isTax&&(r.komponen==="0"?<span style={{background:"#dcfce7",color:"#166534",padding:"1px 6px",borderRadius:20,fontSize:9,fontWeight:600}}>Terima</span>:fK(r.komponen)?<span style={S.bdg(r.komponen)}>{fK(r.komponen).nama}</span>:"-")}
+                    </td>
+                    <td style={{padding:"5px 9px",fontSize:9,color:"#6b7280"}}>{guru?guru.nama.split(" ").slice(0,2).join(" "):""}</td>
+                    <td style={{padding:"5px 9px",color:"#16a34a",fontWeight:700,textAlign:"right",whiteSpace:"nowrap",fontSize:isTax?9:12}}>{r.jenis==="debet"?num(r.jumlah):""}</td>
+                    <td style={{padding:"5px 9px",color:"#dc2626",fontWeight:700,textAlign:"right",whiteSpace:"nowrap",fontSize:isTax?9:12}}>{r.jenis==="kredit"?num(r.jumlah):""}</td>
+                    <td style={{padding:"5px 9px",fontWeight:800,textAlign:"right",whiteSpace:"nowrap",color:r.saldo>=0?"#0369a1":"#9a3412",fontSize:isTax?9:12}}>{num(r.saldo)}</td>
+                    <td style={{padding:"5px 7px",whiteSpace:"nowrap"}}>
+                      {!isTax&&<><button onClick={()=>doEdit(txList.find(t=>t.id===r.id))} style={{background:"none",border:"none",cursor:"pointer",fontSize:13,padding:"2px 4px"}}>✏️</button>
+                        <button onClick={()=>setDelId(r.id)} style={{background:"none",border:"none",cursor:"pointer",fontSize:13,padding:"2px 4px"}}>🗑️</button></>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot><tr style={{background:"#f0fdf4",fontWeight:800,borderTop:"2px solid #dcfce7"}}>
+              <td colSpan={6} style={{padding:"8px 9px",color:G.p}}>JUMLAH</td>
+              <td style={{padding:"8px 9px",color:"#16a34a",textAlign:"right"}}>{num(totalM)}</td>
+              <td style={{padding:"8px 9px",color:"#dc2626",textAlign:"right"}}>{num(totalK)}</td>
+              <td style={{padding:"8px 9px",color:"#0369a1",textAlign:"right"}}>{num(saldoAk)}</td>
+              <td/>
+            </tr></tfoot>
+          </table>
+        </div>
+      </div>
+    );
+  };
+
+  /* ─── Selector bulan shared ─── */
+  const MonthSelector=()=>(
+    <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+      <label style={{...S.lbl,margin:0}}>📅 Pilih Bulan:</label>
+      <select value={pMo} onChange={e=>setPMo(e.target.value)} style={{...S.sel,width:"auto",fontSize:13}}>
+        {availMo.length===0?<option value="">— Belum ada belanja —</option>:availMo.map(m=><option key={m} value={String(m)}>{MO[m]} ({belanjaByMonth[m]?.length||0} tx)</option>)}
+      </select>
+    </div>
+  );
+
+  const CetakBKU=()=>(
+    <div style={S.card}>
+      <div style={S.ct}>🖨️ Cetak Buku Kas Umum</div>
+      <p style={{fontSize:13,color:"#6b7280",marginBottom:12}}>Klik tombol di bawah. Pratinjau akan muncul, lalu klik <strong>"🖨️ Cetak Sekarang"</strong>.</p>
+      <button onClick={printBKU} style={{...S.btn("p"),display:"flex",alignItems:"center",gap:7}}>🖨️ Buka Pratinjau &amp; Cetak BKU</button>
+    </div>
+  );
+
+  const CetakA2=()=>{
+    const selMo=parseInt(pMo);const txMo=(belanjaByMonth[selMo]||[]);
+    return(
+      <div>
+        <div style={{...S.card,display:"flex",gap:10,flexWrap:"wrap",alignItems:"center",justifyContent:"space-between"}}>
+          <div style={S.ct}>📋 Formulir A2 — per Transaksi</div>
+          <MonthSelector/>
+        </div>
+        <div style={{...S.card,padding:"10px 14px",background:"#f0fdf4",border:"1px solid #dcfce7",marginBottom:10}}>
+          <div style={{fontSize:13,color:"#374151"}}>ℹ️ <strong>{txMo.length} transaksi</strong> di bulan {MO[selMo]||"—"} → klik <strong>"🖨️ Cetak A2"</strong> pada masing-masing.</div>
+        </div>
+        {txMo.length===0?<div style={{...S.card,textAlign:"center",color:"#9ca3af",padding:30}}>Tidak ada belanja di bulan ini</div>
+        :txMo.map((t,idx)=>{const k=fK(t.komponen);const guru=fGuru(t.guruId);const pj=t.pajak?fP(t.pajak.kode):null;
+          return(
+            <div key={t.id} style={{...S.card,borderLeft:`4px solid ${k?.color||"#d1d5db"}`}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+                <div>
+                  <div style={{fontWeight:700,fontSize:13}}>{idx+1}. {t.uraian}</div>
+                  <div style={{fontSize:11,color:"#6b7280",marginTop:2}}>
+                    {tgl(t.tanggal)} · {t.noBukti}
+                    {k&&<span style={{...S.bdg(t.komponen),marginLeft:6}}>{k.nama}</span>}
+                  </div>
+                  {guru&&<div style={{fontSize:11,color:"#374151",marginTop:2}}>👤 {guru.nama}{guru.nip?` (${guru.nip})`:""}</div>}
+                  {t.pajak&&<div style={{fontSize:11,color:"#b45309",marginTop:2}}>🧾 {pj?.label} {t.pajak.persen}% = {rp(t.pajak.jumlah)}</div>}
+                </div>
+                <div style={{textAlign:"right",flexShrink:0,marginLeft:10}}>
+                  <div style={{fontWeight:800,color:"#dc2626",fontSize:15}}>{rp(t.jumlah)}</div>
+                  <button onClick={()=>printA2(t)} style={{...S.btn("gold"),marginTop:7,padding:"7px 14px",fontSize:12}}>🖨️ Cetak A2</button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const CetakSP=()=>{
+    const selMo=parseInt(pMo);const txMo=(belanjaByMonth[selMo]||[]);
+    return(
+      <div>
+        <div style={{...S.card,display:"flex",gap:10,flexWrap:"wrap",alignItems:"center",justifyContent:"space-between"}}>
+          <div style={S.ct}>📜 Surat Pertanggungjawaban (SP) — per Transaksi</div>
+          <MonthSelector/>
+        </div>
+        <div style={{...S.card,padding:"10px 14px",background:"#f0fdf4",border:"1px solid #dcfce7",marginBottom:10}}>
+          <div style={{fontSize:13,color:"#374151"}}>ℹ️ <strong>{txMo.length} SP</strong> tersedia untuk bulan {MO[selMo]||"—"} — klik per transaksi.</div>
+        </div>
+        {txMo.length===0?<div style={{...S.card,textAlign:"center",color:"#9ca3af",padding:30}}>Tidak ada belanja di bulan ini</div>
+        :txMo.map((t,idx)=>{const k=fK(t.komponen);const guru=fGuru(t.guruId);
+          return(
+            <div key={t.id} style={{...S.card,borderLeft:`4px solid ${k?.color||"#d1d5db"}`}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+                <div>
+                  <div style={{fontWeight:700,fontSize:13}}>{idx+1}. {t.uraian}</div>
+                  <div style={{fontSize:11,color:"#6b7280",marginTop:2}}>{tgl(t.tanggal)} · {t.noBukti}</div>
+                  {guru&&<div style={{fontSize:11,color:"#374151",marginTop:2}}>👤 Pelaksana: {guru.nama}</div>}
+                </div>
+                <div style={{textAlign:"right",flexShrink:0,marginLeft:10}}>
+                  <div style={{fontWeight:800,color:"#dc2626",fontSize:15}}>{rp(t.jumlah)}</div>
+                  <button onClick={()=>printSP(t)} style={{...S.btn("blue"),marginTop:7,padding:"7px 14px",fontSize:12}}>🖨️ Cetak SP</button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const Pengaturan=()=>{
+    const dr=cfgD||cfg;const set=(k,v)=>setCfgD({...(cfgD||cfg),[k]:v});
+    return(
+      <div>
+        {/* Tahun */}
+        <div style={S.card}>
+          <div style={S.ct}>📅 Manajemen Tahun Anggaran</div>
+          <div style={S.g2}>
+            <div><label style={S.lbl}>Tahun Aktif</label><div style={{fontWeight:800,fontSize:22,color:G.p}}>{yr}</div></div>
+            <div><label style={S.lbl}>Pindah ke Tahun</label>
+              <div style={{display:"flex",gap:7}}>
+                <input value={yrInp} onChange={e=>setYrInp(e.target.value)} style={{...S.inp,width:90}} placeholder="2024"/>
+                <button onClick={()=>{if(yrInp.match(/^\d{4}$/))switchYr(yrInp);else showT("⚠️ Tahun harus 4 digit");}} style={S.btn("blue")}>Pindah</button>
+              </div></div>
+          </div>
+          {/* Saldo Awal */}
+          <div style={{marginTop:11,background:G.pale,borderRadius:10,padding:12,border:"1px solid #dcfce7"}}>
+            <div style={{fontWeight:700,fontSize:12,color:G.p,marginBottom:8}}>💰 Saldo Awal {yr} (sisa Des {parseInt(yr)-1})</div>
+            <div style={S.g2}>
+              <div><input value={saInp?parseInt(saInp).toLocaleString("id-ID"):""} onChange={e=>setSaInp(e.target.value.replace(/\./g,""))} style={{...S.inp,fontSize:16,fontWeight:700}} inputMode="numeric" placeholder="0"/>
+                {cleanNum(saInp)>0&&<div style={S.tbx}>✍️ {terbilang(cleanNum(saInp))}</div>}
+              </div>
+              <div style={{display:"flex",flexDirection:"column",gap:7}}>
+                <button onClick={doSaSave} style={S.btn("p")}>💾 Simpan Saldo Awal</button>
+                <button onClick={carryOver} style={S.btn("teal")}>🔄 Ambil otomatis dari Des {parseInt(yr)-1}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        {/* Sekolah */}
+        <div style={S.card}>
+          <div style={S.ct}>🏫 Informasi Sekolah</div>
+          <div style={{display:"grid",gap:8}}>
+            {[["Nama Sekolah","namaSekolah"],["NPSN","npsn"],["Alamat","alamat"],["Kecamatan","kecamatan"],["Kota / Kabupaten","kota"]].map(([l,k])=>(
+              <div key={k}><label style={S.lbl}>{l}</label><input value={dr[k]||""} onChange={e=>set(k,e.target.value)} style={S.inp}/></div>
+            ))}
+            <div style={S.g2}>
+              <div><label style={S.lbl}>Pagu Dana BOS (Rp)</label>
+                <input value={dr.pagu?parseInt(dr.pagu).toLocaleString("id-ID"):""} onChange={e=>set("pagu",cleanNum(e.target.value))} style={S.inp} inputMode="numeric"/>
+                {dr.pagu>0&&<div style={S.tbx}>✍️ {terbilang(dr.pagu)}</div>}
+              </div>
+              <div><label style={S.lbl}>Tahun Default</label><input value={dr.tahun||""} onChange={e=>set("tahun",e.target.value)} style={S.inp}/></div>
+            </div>
+          </div>
+        </div>
+        {/* Kepsek */}
+        <div style={{...S.card,borderLeft:`4px solid ${G.p}`}}>
+          <div style={S.ct}>👨‍💼 Kepala Sekolah</div>
+          <div style={S.g2}>
+            <div><label style={S.lbl}>Nama</label><input value={dr.kepsek||""} onChange={e=>set("kepsek",e.target.value)} style={S.inp} placeholder="Nama + Gelar"/></div>
+            <div><label style={S.lbl}>NIP</label><input value={dr.nipKepsek||""} onChange={e=>set("nipKepsek",e.target.value)} style={S.inp} placeholder="19XXXXXXX"/></div>
+          </div>
+        </div>
+        {/* Bendahara */}
+        <div style={{...S.card,borderLeft:`4px solid ${G.gold}`}}>
+          <div style={S.ct}>💼 Bendahara BOS</div>
+          <div style={S.g2}>
+            <div><label style={S.lbl}>Nama</label><input value={dr.bendahara||""} onChange={e=>set("bendahara",e.target.value)} style={S.inp}/></div>
+            <div><label style={S.lbl}>NIP</label><input value={dr.nipBendahara||""} onChange={e=>set("nipBendahara",e.target.value)} style={S.inp} placeholder="19XXXXXXX"/></div>
+          </div>
+        </div>
+        {/* Guru */}
+        <div style={{...S.card,borderLeft:"4px solid #0891B2"}}>
+          <div style={S.ct}>👥 Daftar Guru / Pelaksana Belanja</div>
+          {(dr.guruList||[]).map(g=><div key={g.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 10px",background:G.pale,borderRadius:8,marginBottom:6}}>
+            <div><div style={{fontWeight:600,fontSize:13}}>{g.nama}</div>{g.nip&&<div style={{fontSize:11,color:"#6b7280"}}>NIP. {g.nip}</div>}</div>
+            <button onClick={()=>setCfgD({...dr,guruList:dr.guruList.filter(x=>x.id!==g.id)})} style={{background:"none",border:"none",cursor:"pointer",fontSize:13,color:"#dc2626"}}>🗑️</button>
+          </div>)}
+          <div style={{marginTop:9,padding:11,background:"#f9fafb",borderRadius:10,border:"1px dashed #d1d5db"}}>
+            <div style={{fontWeight:600,fontSize:12,marginBottom:7,color:G.p}}>+ Tambah Guru</div>
+            <div style={S.g2}>
+              <div><label style={S.lbl}>Nama Guru</label><input value={gNama} onChange={e=>setGNama(e.target.value)} style={S.inp} placeholder="Nama lengkap + gelar"/></div>
+              <div><label style={S.lbl}>NIP (opsional)</label><input value={gNip} onChange={e=>setGNip(e.target.value)} style={S.inp} placeholder="19XXXXXXX"/></div>
+            </div>
+            <button onClick={()=>{if(!gNama.trim())return;const g={id:uid(),nama:gNama.trim(),nip:gNip.trim()};setCfgD({...dr,guruList:[...(dr.guruList||[]),g]});setGNama("");setGNip("");}} style={{...S.btn("blue"),marginTop:8}}>+ Tambah</button>
+          </div>
+        </div>
+        <div style={{display:"flex",gap:8,marginBottom:11}}>
+          <button onClick={doCfgSave} style={{...S.btn("p"),flex:1}} disabled={!cfgD}>💾 Simpan Semua Pengaturan</button>
+          {cfgD&&<button onClick={()=>setCfgD(null)} style={S.btn()}>Batal</button>}
+        </div>
+        <div style={{padding:13,background:"#fef2f2",borderRadius:10,border:"1px solid #fecaca"}}>
+          <div style={{fontWeight:700,color:"#dc2626",marginBottom:7}}>⚠️ Zona Berbahaya</div>
+          <button onClick={()=>{if(window.confirm(`Hapus SEMUA transaksi ${yr}?`)){setTxList([]);sv(TX(yr),[]);showT("🗑️ Data dihapus");}}} style={{...S.btn("red"),fontSize:12}}>🗑️ Hapus Data Tahun {yr}</button>
+        </div>
+      </div>
+    );
+  };
+
+  /* ══ TABS ══ */
+  const TABS=[
+    {id:"dashboard",label:"Dashboard",icon:"🏠"},
+    {id:"input",    label:"Input",    icon:"➕"},
+    {id:"bku",      label:"BKU",      icon:"📒"},
+    {id:"bku-print",label:"Cetak BKU",icon:"🖨️"},
+    {id:"a2",       label:"Form A2",  icon:"📋"},
+    {id:"sp",       label:"SP",       icon:"📜"},
+    {id:"set",      label:"Pengaturan",icon:"⚙️"},
+  ];
+
+  if(loading)return(
+    <div style={{...S.app,display:"flex",alignItems:"center",justifyContent:"center",minHeight:"100vh"}}>
+      <div style={{textAlign:"center"}}><div style={{fontSize:38,marginBottom:9}}>📒</div><div style={{color:G.p,fontWeight:700}}>Memuat BOS {yr}…</div></div>
+    </div>
+  );
+
+  return(
+    <div style={S.app}>
+      {/* print CSS already injected via useEffect */}
+      <style>{`input:focus,select:focus{border-color:#16a34a!important;box-shadow:0 0 0 3px rgba(22,163,74,.1);}button:hover{opacity:.87;}`}</style>
+      {/* Hidden print layer — becomes visible on print */}
+      <div id="bos-print-layer"/>
+      {/* Header */}
+      <div style={S.hdr}>
+        <div style={S.logo}>📒</div>
+        <div style={{flex:1}}>
+          <div style={{fontWeight:800,fontSize:13}}>Aplikasi BOS Digital</div>
+          <div style={{fontSize:10,opacity:.8}}>{cfg.namaSekolah}</div>
+        </div>
+        <div style={{background:"rgba(255,255,255,.15)",borderRadius:8,padding:"4px 10px",display:"flex",alignItems:"center",gap:6}}>
+          <span style={{fontSize:10,opacity:.8}}>TA</span>
+          <select value={yr} onChange={e=>switchYr(e.target.value)} style={{background:"transparent",border:"none",color:"#fff",fontWeight:800,fontSize:14,cursor:"pointer",outline:"none"}}>
+            {Array.from({length:7},(_,i)=>new Date().getFullYear()-3+i).map(y=><option key={y} value={String(y)} style={{background:"#166534"}}>{y}</option>)}
+          </select>
+        </div>
+        <div style={{textAlign:"right",fontSize:10,opacity:.8}}>
+          <div>Saldo</div><div style={{fontWeight:800,fontSize:13}}>{rp(saldoAk)}</div>
+        </div>
+      </div>
+      {/* Nav */}
+      <div style={S.nav}>{TABS.map(t=><button key={t.id} onClick={()=>setTab(t.id)} style={S.nb(tab===t.id)}><span>{t.icon}</span>{t.label}</button>)}</div>
+      {/* Main */}
+      <div style={S.main}>
+        {tab==="dashboard" && <Dashboard/>}
+        {tab==="input"     && <InputForm/>}
+        {tab==="bku"       && <BKUView/>}
+        {tab==="bku-print" && <CetakBKU/>}
+        {tab==="a2"        && <CetakA2/>}
+        {tab==="sp"        && <CetakSP/>}
+        {tab==="set"       && <Pengaturan/>}
+      </div>
+      {/* Delete modal */}
+      {delId&&<div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999,padding:20}}>
+        <div style={{background:"#fff",borderRadius:13,padding:22,maxWidth:300,width:"100%"}}>
+          <div style={{fontSize:22,textAlign:"center",marginBottom:9}}>🗑️</div>
+          <div style={{fontWeight:700,textAlign:"center",marginBottom:5}}>Hapus Transaksi?</div>
+          <div style={{fontSize:12,color:"#6b7280",textAlign:"center",marginBottom:17}}>Tidak dapat dibatalkan.</div>
+          <div style={{display:"flex",gap:8}}>
+            <button onClick={()=>setDelId(null)} style={{...S.btn(),flex:1}}>Batal</button>
+            <button onClick={()=>doDel(delId)} style={{...S.btn("red"),flex:1}}>Hapus</button>
+          </div>
+        </div>
+      </div>}
+      {/* Toast */}
+      {toast&&<div style={S.toast}>{toast}</div>}
+    </div>
+  );
+}
+
+/* ── Mount ── */
+try {
+  const root = ReactDOM.createRoot(document.getElementById('root'));
+  root.render(React.createElement(BOSApp));
+  document.getElementById('splash').className = 'hide';
+} catch(e) {
+  document.getElementById('splash').innerHTML =
+    '<div style="color:#dc2626;text-align:center;padding:20px">' +
+    '<div style="font-size:32px">⚠️</div>' +
+    '<h2 style="margin:10px 0">Gagal memuat aplikasi</h2>' +
+    '<p style="font-size:13px;color:#6b7280">' + e.message + '</p></div>';
+}
+</script>
+</body>
+</html>
